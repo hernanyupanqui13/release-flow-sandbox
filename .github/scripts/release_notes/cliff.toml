@@ -1,0 +1,31 @@
+# Default git-cliff configuration for release_notes.sh.
+# Callers can pass their own file through the cliff_config workflow input.
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+# Only stable tags (released to prd) delimit releases, so -rc.N tags inside the
+# range do not split the notes.
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+# Commits outside the user-facing groups go to "internal", which is hidden from
+# the release notes.
+commit_parsers = [
+  { field = "breaking", pattern = "true", group = "<!-- 0 -->Cambios importantes" },
+  { message = "^feat", group = "<!-- 1 -->Nuevas funcionalidades" },
+  { message = "^(perf|refactor)", group = "<!-- 2 -->Mejoras" },
+  { message = "^fix", group = "<!-- 3 -->Correcciones" },
+  { message = ".*", group = "<!-- 9 -->internal" },
+]
+
+[changelog]
+trim = true
+body = """
+{% for group, commits in commits | group_by(attribute="group") %}\
+{% if group is not containing("internal") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}\
+- {{ commit.message | split(pat="\n") | first | upper_first }}
+{% endfor %}\
+{% endif %}\
+{% endfor %}
+"""
