@@ -1,11 +1,12 @@
 ---
-# Sandbox copy of yaperos/reusable-workflows linear_release.yaml (PR #1452): it reads the
+# Sandbox copy of yaperos/reusable-workflows linear_release.yaml (PR #1467): it reads the
 # scripts from this repository instead of loading the shared configuration.
 name: Linear release
 
 # Records a deployment in a Linear Releases pipeline (scheduled type).
 #   sync:     creates or updates the release vX.Y.Z with the issues referenced by
-#             the commits since the latest stable tag, then optionally moves it
+#             the commits since the latest stable tag (or the root commit on a
+#             first release), then optionally moves it
 #             to a stage (for example "stg"). Retried candidates (-rc.N) update
 #             the same release.
 #   complete: marks the release vX.Y.Z as released and optionally publishes
@@ -54,6 +55,11 @@ on:  # yamllint disable-line rule:truthy
         type: string
         required: false
         default: ""
+      branch_ref_detection:
+        description: "Also detect issues from Git branch names pointing at commits in the range. Off by default, because an unrelated branch created from a released commit would add its issue to the release."
+        type: boolean
+        required: false
+        default: false
       dry_run:
         description: "Scan commits and call read-only Linear APIs without creating or modifying releases."
         type: boolean
@@ -106,8 +112,15 @@ jobs:
           # The final tag may already exist when this runs after the prd release,
           # so the base is the latest stable tag other than this version.
           base="$(git tag --merged HEAD --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$VERSION" | head -n 1 || true)"
+          sync_base="$base"
+          if [[ -z "$base" ]]; then
+            # Without a base the Linear CLI scans only HEAD on a first sync. The
+            # root commit covers the whole history except the root commit itself.
+            sync_base="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
+          fi
           echo "base_ref=${base}" >> "$GITHUB_OUTPUT"
-          echo "Release ${VERSION}, scanning since ${base:-the first commit}"
+          echo "sync_base_ref=${sync_base}" >> "$GITHUB_OUTPUT"
+          echo "Release ${VERSION}, scanning since ${base:-the root commit ${sync_base}}"
       - name: Generate release notes
         id: notes
         if: inputs.command == 'complete' && inputs.release_notes
@@ -118,13 +131,13 @@ jobs:
           REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           set -euo pipefail
-          bash ./.github/scripts/release_version/install_git_cliff.sh
+          bash ./.github/scripts/release_notes/install_git_cliff.sh
           export PATH="${RUNNER_TEMP}/git-cliff-2.14.2:${PATH}"
           if [[ -n "$CLIFF_CONFIG_INPUT" ]]; then
             export CLIFF_CONFIG="${GITHUB_WORKSPACE}/${CLIFF_CONFIG_INPUT}"
           fi
           notes="${RUNNER_TEMP}/release-notes.md"
-          bash ./.github/scripts/release_version/release_notes.sh "$BASE_REF" "$notes"
+          bash ./.github/scripts/release_notes/release_notes.sh "$BASE_REF" "$notes"
           echo "path=${notes}" >> "$GITHUB_OUTPUT"
           { echo "### Release notes"; cat "$notes"; } >> "$GITHUB_STEP_SUMMARY"
       - name: Sync the release
@@ -135,8 +148,9 @@ jobs:
           command: sync
           version: ${{ steps.release.outputs.version }}
           name: ${{ steps.release.outputs.version }}
-          base_ref: ${{ steps.base.outputs.base_ref }}
+          base_ref: ${{ steps.base.outputs.sync_base_ref }}
           issue_pattern: ${{ inputs.issue_pattern }}
+          no_branch_ref_detection: ${{ !inputs.branch_ref_detection }}
           dry_run: ${{ inputs.dry_run }}
       - name: Move the release to the stage
         if: inputs.command == 'sync' && inputs.stage != ''
